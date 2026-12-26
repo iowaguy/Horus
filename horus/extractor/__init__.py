@@ -57,6 +57,10 @@ class Extractor:
         call_flow_analysis = CallFlowAnalysis(transaction)
         execution_begin = time.time()
 
+        # Value each storage slot holds at this point of the transaction, as far as
+        # the trace has shown it: (contract, slot) -> value last read or written.
+        slot_values = {}
+
         first_step = step
         while step in trace:
             if settings.DEBUG_MODE:
@@ -171,12 +175,22 @@ class Extractor:
                     else:
                         storage_facts.write("%d\t%s\t%s\t%s\t%s\t%s\t%s\t%d\r\n" % (step, _opcode, _transaction_hash, _caller, _contract, _storage_index, _value, _depth))
 
-                    # SSTORE delta facts: the change this write applies to the slot, using the
-                    # pre-write value the tracer read from EVM state ("old").  All values are
-                    # emitted as 0x + 64 hex digits so that string order equals numeric order.
+                    # SSTORE delta facts: the change this write applies to the slot.  All values
+                    # are emitted as 0x + 64 hex digits so that string order equals numeric order.
+                    #
+                    # The pre-write value is the one the trace last saw the slot hold.  The
+                    # tracer's own answer ("old") is only trusted for a slot not touched yet
+                    # in this transaction: Geth reads it from live state, but reth returns
+                    # the value from before the transaction, which is wrong for every write
+                    # after the first.  A write undone by a reverting call is not noticed
+                    # until the slot is read again.
+                    _slot = (_contract, to_int(_storage_index))
+                    if _opcode == "SLOAD" and not "error" in trace[step]:
+                        slot_values[_slot] = to_int(_value)
                     if _opcode == "SSTORE" and "old" in trace[step]:
-                        _old = to_int(trace[step]["old"])
+                        _old = slot_values.get(_slot, to_int(trace[step]["old"]))
                         _new = to_int(_value)
+                        slot_values[_slot] = _new
                         _delta = _new - _old
                         _direction = "inc" if _delta > 0 else ("dec" if _delta < 0 else "same")
                         _row = "%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\r\n" % (step, _transaction_hash, _contract, "0x%064x" % to_int(_storage_index), "0x%064x" % _old, "0x%064x" % _new, "0x%064x" % abs(_delta), _direction)
